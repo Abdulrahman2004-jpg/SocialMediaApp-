@@ -59,5 +59,7 @@ CommentSchema.virtual(
         foreignField:"refId"
     }
 )
+CommentSchema.index({ refId: 1, onModel: 1, createdAt: -1 });
+
 export const commentModel = mongoose.models.Comment || mongoose.model<IComment>("Comment", CommentSchema);
 

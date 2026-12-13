@@ -72,5 +72,7 @@ PostSchema.virtual(
 //     }
 // })
 
+PostSchema.index({ createdBy: 1, createdAt: -1 });
+
 export const postModel = mongoose.models.Post || mongoose.model<IPost>("Post", PostSchema);
 

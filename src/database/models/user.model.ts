@@ -36,7 +36,9 @@ const userSchema = new Schema<IUser>({
     email: { 
         type: String, 
         required: true, 
-        unique: true 
+        unique: true,
+        lowercase: true,
+        trim: true
     },
     password: { 
         type: String, 
@@ -49,10 +51,7 @@ const userSchema = new Schema<IUser>({
         required: true 
     },
     phone: { 
-        type: String ,
-        required: function(){
-            return this.provider == ProviderEnum.GOOGLE ? false :true
-        }
+        type: String
     },
     address:{
         type:String
@@ -81,16 +80,34 @@ const userSchema = new Schema<IUser>({
 }, {
     timestamps: true,
     strict: true,
-    toJSON: {virtuals: true,} ,
-    toObject: {virtuals: true,}
+    toJSON: {
+        virtuals: true,
+        transform: (_doc, ret: Record<string, unknown>) => {
+            delete ret.password;
+            delete ret.phone;
+            delete ret.__v;
+            return ret;
+        }
+    },
+    toObject: {
+        virtuals: true,
+        transform: (_doc, ret: Record<string, unknown>) => {
+            delete ret.password;
+            delete ret.phone;
+            delete ret.__v;
+            return ret;
+        }
+    }
 })
 
 userSchema.virtual("userName").get(function(){
-    return this.firstName + " " + this.lastName;
+    return this.lastName ? `${this.firstName} ${this.lastName}` : this.firstName;
 })
 .set(function (value:string){
-    const [firstName, lastName] = value.split(" ");
-    this.set({firstName, lastName});
+    const parts = value.trim().split(/\s+/);
+    const firstName = parts[0] || "";
+    const lastName = parts.slice(1).join(" ") || firstName;
+    this.set({ firstName, lastName });
 })
 
 // userSchema.pre("findOne",function(){

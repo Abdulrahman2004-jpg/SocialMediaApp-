@@ -55,8 +55,21 @@ export const updateUserSchema_graphQl = z.strictObject({
 export const signInSchema = {
     body:z.object({
         email: general_rules.email,
-        password: general_rules.password,
+        password: z.string().min(1, { message: "password is required" }),
+        fcm: z.string().optional(),
         })
+}
+
+export const refreshTokenSchema = {
+    body: z.object({
+        refreshToken: z.string().min(1, { message: "refreshToken is required" }),
+    })
+}
+
+export const logoutSchema = {
+    body: z.object({
+        refreshToken: z.string().min(1).optional(),
+    }).optional()
 }
 
 

@@ -42,7 +42,7 @@ class ChatService {
             },
             options: {
                 populate: [
-                    { path: "participants" }
+                    { path: "participants", select: "firstName lastName email profilePic" }
                 ]
             }
         })
@@ -78,7 +78,7 @@ class ChatService {
             },
             options: {
                 populate: [
-                    { path: "messages.createdBy" }
+                    { path: "messages.createdBy", select: "firstName lastName email profilePic" }
                 ]
             }
         })
@@ -199,8 +199,14 @@ class ChatService {
             })
         }
 
+        const safeSender = {
+            _id: socket.data.user._id,
+            firstName: socket.data.user.firstName,
+            lastName: socket.data.user.lastName,
+            profilePic: socket.data.user.profilePic,
+        };
         io.to(await this._redisService.getSocketIos(createdBy)).emit("successMessage", { content });
-        io.to(await this._redisService.getSocketIos(sendTo)).emit("newMessage", { content, from: socket.data.user });
+        io.to(await this._redisService.getSocketIos(sendTo)).emit("newMessage", { content, from: safeSender });
     }
 
     sendGroupMessage = async (data: any, socket: Socket, io: Server) => {
@@ -228,8 +234,14 @@ class ChatService {
             throw new AppError("chat not found", 404);
         }
 
+        const safeSender = {
+            _id: socket.data.user._id,
+            firstName: socket.data.user.firstName,
+            lastName: socket.data.user.lastName,
+            profilePic: socket.data.user.profilePic,
+        };
         io.to(await this._redisService.getSocketIos(createdBy)).emit("successMessage", { content });
-        io.to(chat.roomId).emit("newMessage", { content, from: socket.data.user, groupId: chat._id });
+        io.to(chat.roomId).emit("newMessage", { content, from: safeSender, groupId: chat._id });
     }
 
 

@@ -1,31 +1,47 @@
-import { createClient } from "@redis/client";
-import { RedisClientType } from "redis";
-import { REDIS_URL } from "../../config/config.service";
+import { createClient, RedisClientType } from "@redis/client";
+import { REDIS_URL, redactSecrets } from "../../config/config.service";
 import { Types } from "mongoose";
 import { EventEnum } from "../enums/event.enum";
 
 class RedisService{
     private readonly client : RedisClientType
+    // false while the app is starting, true once the first connection succeeded
+    private isReady = false
     constructor(){
         this.client = createClient({
-            url: REDIS_URL!
+            url: REDIS_URL!,
+            socket: {
+                reconnectStrategy: (retries) => {
+                    // While starting: try 3 times, then stop with a clear error (the default is to retry forever).
+                    if (!this.isReady) {
+                        return retries >= 3
+                            ? new Error("could not connect to Redis (check REDIS_URL and that Redis is running)")
+                            : 500;
+                    }
+                    // After a successful start: keep reconnecting, slowly increasing the delay.
+                    return Math.min(retries * 100, 3000);
+                }
+            }
         });
         this.handelEvent();
     }
 
     handelEvent(){
-        this.client.on("error",(error)=>{
-            console.log("Redis Connected Faild 😱",error);
+        this.client.on("error",(error: NodeJS.ErrnoException)=>{
+            // Log only a short, redacted reason (not the whole error object).
+            const reason = error.code || error.message || error.name;
+            console.error(`Redis error: ${redactSecrets(String(reason))}`);
         })
     }
 
     async connect(){
         await this.client.connect();
-        console.log("Redis Connected Successfully 👏");
+        this.isReady = true;
+        console.log("Redis Connected Successfully");
         
     }
 
-    revokedToken_key = ({ userId, jti } : {userId:Types.ObjectId, jti:number}) => {
+    revokedToken_key = ({ userId, jti } : {userId:Types.ObjectId, jti:string}) => {
         return `revokedToken::${userId}::${jti}`;
     };
     
@@ -47,6 +63,10 @@ class RedisService{
     
     blocked_otp = ({ email }: {email:string}) => {
         return `${this.otp_key({email})}::blocked`;
+    };
+
+    confirm_tries_otp = ({ email }: {email:string}) => {
+        return `${this.otp_key({email})}::confirm_tries`;
     };
     
     set = async({key,value,ttl}:{key:string,value:string|object|number,ttl:number})=>{

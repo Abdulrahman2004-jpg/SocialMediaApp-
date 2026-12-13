@@ -5,7 +5,7 @@ import { authorization } from "../../../shared/middlewares/authorization"
 import { createUserARG, updateUserARG } from "./user.args"
 import { validationMid_graphql } from "../../../shared/middlewares/validation"
 import { signUpSchema_graphQl, updateUserSchema_graphQl } from "../auth.validation"
-import { resolve } from "node:dns"
+import { RoleEnum } from "../../../shared/enums/user.enum"
 
 
 export class UserFields {
@@ -15,15 +15,17 @@ export class UserFields {
             getProfile: {
                 type: userType,
                 resolve: async (parent: any, args: any, context: any) => {
-                    const { user } = await authMiddleware_graphql(context.req.headers.authorization)
-                    authorization(["admin", "user"], user.role!)
+                    const { user } = await authMiddleware_graphql(context?.req?.headers?.authorization)
+                    authorization([RoleEnum.ADMIN, RoleEnum.USER], user.role!)
                     return authService.getUserById(user._id)
                 }
             },
 
             getUsersAllUsers: {
                 type: allUsersType,
-                resolve: async () => {
+                resolve: async (parent: any, args: any, context: any) => {
+                    const { user } = await authMiddleware_graphql(context?.req?.headers?.authorization)
+                    authorization([RoleEnum.ADMIN], user.role!)
                     return authService.getUsers()
                 }
             }
@@ -50,7 +52,7 @@ export class UserFields {
                 },
                 resolve: async (parent: any, args: any, context: any) => {
                     validationMid_graphql(updateUserSchema_graphQl, args);
-                    const { user } = await authMiddleware_graphql(context.req.headers.authorization)
+                    const { user } = await authMiddleware_graphql(context?.req?.headers?.authorization)
                     return await authService.updateUserProfile(user, args)
                 }
             },
@@ -58,8 +60,7 @@ export class UserFields {
             deleteUser: {
                 type: userType,
                 resolve: async (parent: any, args: any, context: any) => {
-                    validationMid_graphql(updateUserSchema_graphQl, args);
-                    const { user } = await authMiddleware_graphql(context.req.headers.authorization)
+                    const { user } = await authMiddleware_graphql(context?.req?.headers?.authorization)
                     return await authService.deleteUserProfile(user._id)
                 }
             }

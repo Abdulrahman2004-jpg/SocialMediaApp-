@@ -24,6 +24,8 @@ const validationMid = (schema: schemaType) => {
                         message: issue.message,
                     }))
                 })
+            } else if (key === "body") {
+                req.body = result.data;
             }
         }
         if (errorsResult.length > 0) {

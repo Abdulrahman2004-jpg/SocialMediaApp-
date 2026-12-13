@@ -6,7 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import userRepository from '../../database/repositories/user.repository';
 import { Compare, Hash } from '../../shared/utils/security/hash.security';
 import { encrypt } from '../../shared/utils/security/encrypt.security';
-import { generateOTP, sendEmail } from '../../shared/utils/email/send.email';
+import { generateOTP, sendEmail, assertEmailConfigured } from '../../shared/utils/email/send.email';
 import { emailTemplate } from '../../shared/utils/email/email.template';
 import { eventEmitter } from '../../shared/utils/email/email.events';
 import { EventEnum } from '../../shared/enums/event.enum';
@@ -18,6 +18,8 @@ import notificationService from '../../shared/services/notification.service';
 import { Types } from 'mongoose';
 import { signUpSchema_graphQlDTO, updateUserSchema_graphQlDTO } from './auth.dto';
 
+const MAX_CONFIRM_OTP_TRIES = 5;
+
 class AuthService {
 
     private readonly _userModel = new userRepository();
@@ -25,222 +27,358 @@ class AuthService {
     private readonly _authenticationService = AuthenticationService;
     private readonly _notificationService = notificationService;
 
+    private normalizeEmail = (email: string) => email.trim().toLowerCase();
+
     sendEmailOTP = async ({ email, subject }: { email: string, subject: string }) => {
-        const otpBlocked = await this._redisService.ttl(this._redisService.blocked_otp({ email }));
+        assertEmailConfigured();
+        const normalizedEmail = this.normalizeEmail(email);
+
+        const otpBlocked = await this._redisService.ttl(this._redisService.blocked_otp({ email: normalizedEmail }));
         if (otpBlocked && otpBlocked > 0) {
-            throw new Error(`you are bloked now , resend otp after ${otpBlocked} seconds `);
+            throw new AppError(`you are blocked now, resend otp after ${otpBlocked} seconds`, 429);
         }
 
-        const otpTTL = await this._redisService.ttl(this._redisService.otp_key({ email }));
+        const otpTTL = await this._redisService.ttl(this._redisService.otp_key({ email: normalizedEmail }));
         if (otpTTL && otpTTL > 0) {
-            throw new Error(`you can resend otp after ${otpTTL} seconds `);
+            throw new AppError(`you can resend otp after ${otpTTL} seconds`, 429);
         }
 
-        const maxOTP = await this._redisService.get(this._redisService.max_tries_otp({ email }));
-        if (maxOTP >= 3) {
-            await this._redisService.set({ key: this._redisService.blocked_otp({ email }), value: 1, ttl: 60 })
-            throw new Error(`you have exceeded the maximum nuber of tries`);
+        const maxOTP = await this._redisService.get(this._redisService.max_tries_otp({ email: normalizedEmail }));
+        if (Number(maxOTP) >= 3) {
+            await this._redisService.set({ key: this._redisService.blocked_otp({ email: normalizedEmail }), value: 1, ttl: 60 });
+            throw new AppError("you have exceeded the maximum number of tries", 429);
         }
 
         const OTP = await generateOTP();
 
+        await this._redisService.set({
+            key: this._redisService.otp_key({ email: normalizedEmail, subject }),
+            value: Hash({ plainText: String(OTP), saltRounds: 12 }),
+            ttl: 60 * 5, // 5m
+        });
+        await this._redisService.del(this._redisService.confirm_tries_otp({ email: normalizedEmail }));
+        await this._redisService.incr(this._redisService.max_tries_otp({ email: normalizedEmail }));
+        await this._redisService.expire({ key: this._redisService.max_tries_otp({ email: normalizedEmail }), ttl: 60 * 15 });
+
         eventEmitter.emit(EventEnum.confirmEmail, async () => {
             await sendEmail({
-                to: email,
+                to: normalizedEmail,
                 subject: "Welcome to ConnectHub - verify your account",
                 html: emailTemplate(OTP),
             });
-
-            await this._redisService.incr(this._redisService.max_tries_otp({ email }))
-
-            await this._redisService.set({
-                key: this._redisService.otp_key({ email, subject }),
-                value: Hash({ plainText: String(OTP), saltRounds: 12 }),
-                ttl: 60, //1m
-            });
-        })
+        });
     }
 
     signUp = async (req: Request, res: Response, next: NextFunction) => {
-        const { userName, email, password, age, phone, gender } = req.body
+        // Check email configuration BEFORE creating the user so we never leave an orphan user in MongoDB
+        assertEmailConfigured();
+        const { userName, email, password, age, phone, gender } = req.body;
+        const normalizedEmail = this.normalizeEmail(email);
 
-        if (await this._userModel.checkUser(email)) {
-            throw new AppError("email already exist", 400)
+        if (await this._userModel.checkUser(normalizedEmail)) {
+            throw new AppError("email already exist", 409);
         }
 
+        // Create the user first, then generate/store OTP and send the verification email
+        const user = await this._userModel.create({
+            userName,
+            email: normalizedEmail,
+            password: Hash({ plainText: password }),
+            age,
+            ...(phone ? { phone: encrypt(phone) } : {}),
+            gender
+        });
+
         const otp = await generateOTP();
+
+        await this._redisService.set({
+            key: this._redisService.otp_key({ email: normalizedEmail, subject: EventEnum.confirmEmail }),
+            value: Hash({ plainText: String(otp), saltRounds: 12 }),
+            ttl: 60 * 5, // 5m
+        });
+
+        await this._redisService.set({
+            key: this._redisService.max_tries_otp({ email: normalizedEmail }),
+            value: 1,
+            ttl: 60 * 5 * 3,
+        });
+
         eventEmitter.emit(EventEnum.confirmEmail, async () => {
-                await sendEmail({
-                    to: email,
-                    subject: "Welcome to ConnectHub - verify your account",
-                    html: emailTemplate(otp)
-                })
-            })
-
-            await this._redisService.set({
-                key: this._redisService.otp_key({ email, subject: EventEnum.confirmEmail }),
-                value: Hash({ plainText: String(otp), saltRounds: 12 }),
-                ttl: 60 * 5, //5m
+            await sendEmail({
+                to: normalizedEmail,
+                subject: "Welcome to ConnectHub - verify your account",
+                html: emailTemplate(otp)
             });
+        });
 
-            await this._redisService.set({
-                key: this._redisService.max_tries_otp({ email }),
-                value: 1,
-                ttl: 60 * 5 * 3,
-            })
-
-            const user = await this._userModel.create({
-                userName,
-                email,
-                password: Hash({ plainText: password }),
-                age,
-                phone: encrypt(phone),
-                gender
-            });
-
-            res.status(200).json({ message: "user signup successful", user })
-        
+        return success_response({ res, status: 201, message: "user signup successful", data: { user } });
     }
 
     signIn = async (req: Request, res: Response, next: NextFunction) => {
-        const { email, password, fcm } = req.body
+        const { email, password, fcm } = req.body;
+        const normalizedEmail = this.normalizeEmail(email);
+
         const user = await this._userModel.findOne({
-            filter: {
-                email,
-                confirmed:true
-            }
+            filter: { email: normalizedEmail }
         });
-        if (!user || !Compare({ plainText: String(password), cipherText: String(user.password) })) {
-            throw new AppError("invalid confirmed email or password", 400)
+
+        if (!user || !user.password || !Compare({ plainText: String(password), cipherText: String(user.password) })) {
+            throw new AppError("invalid email or password", 401);
         }
 
-        const randomID = uuidv4();
+        if (!user.confirmed) {
+            throw new AppError("please confirm your email first", 403);
+        }
+
+        const accessJti = uuidv4();
+        const refreshJti = uuidv4();
 
         const accessToken = this._authenticationService.generateToken({
             payload: { id: user.id },
             secretOrPrivateKey: user.role == RoleEnum.USER ? configService.ACCESS_SECRET_KEY_USER! : configService.ACCESS_SECRET_KEY_ADMIN!,
             options: {
                 expiresIn: "2h",
-                jwtid: randomID
+                jwtid: accessJti
             }
-        })
+        });
 
         const refreshToken = this._authenticationService.generateToken({
             payload: { id: user.id },
-            secretOrPrivateKey: user.role == RoleEnum.USER ? configService.REFRESH_SECRET_KEY_USER! : configService.ACCESS_SECRET_KEY_ADMIN!,
+            secretOrPrivateKey: user.role == RoleEnum.USER ? configService.REFRESH_SECRET_KEY_USER! : configService.REFRESH_SECRET_KEY_ADMIN!,
             options: {
                 expiresIn: "30d",
-                jwtid: randomID
+                jwtid: refreshJti
             }
-        })
+        });
 
         if (fcm) {
-            await this._redisService.addFCM(user._id, fcm)
-            const tokens = await this._redisService.getFCMs(user._id)
-            // if user logged in from more than one device
+            await this._redisService.addFCM(user._id, fcm);
+            const tokens = await this._redisService.getFCMs(user._id);
             await this._notificationService.sendNotifications({
                 userId: user._id,
                 tokens,
                 data: {
                     title: `Welcome back ${user.firstName}`,
-                    body: "Welcome to ConnectHub. Please complete the verification process."
+                    body: "Welcome back to ConnectHub."
                 }
-            })
+            });
         }
-        res.status(200).json({ message: "user signin successful", data: { accessToken, refreshToken } })
+
+        return success_response({ res, message: "user signin successful", data: { accessToken, refreshToken } });
+    }
+
+    refreshToken = async (req: Request, res: Response, next: NextFunction) => {
+        const rawToken = String(req.body.refreshToken || "").trim();
+        const token = rawToken.includes(" ") ? rawToken.split(" ").pop()! : rawToken;
+
+        let decoded;
+        try {
+            decoded = this._authenticationService.verifyToken({
+                token,
+                secretOrPublicKey: configService.REFRESH_SECRET_KEY_USER!,
+            });
+        } catch {
+            decoded = this._authenticationService.verifyToken({
+                token,
+                secretOrPublicKey: configService.REFRESH_SECRET_KEY_ADMIN!,
+            });
+        }
+
+        if (!decoded?.id) {
+            throw new AppError("invalid refresh token", 401);
+        }
+
+        const user = await this._userModel.findById({ id: decoded.id });
+        if (!user || !user.confirmed) {
+            throw new AppError("invalid refresh token", 401);
+        }
+
+        if (decoded.jti) {
+            const revoked = await this._redisService.get(
+                this._redisService.revokedToken_key({ userId: new Types.ObjectId(user.id), jti: decoded.jti })
+            );
+            if (revoked) {
+                throw new AppError("refresh token has been revoked", 401);
+            }
+        }
+
+        const accessToken = this._authenticationService.generateToken({
+            payload: { id: user.id },
+            secretOrPrivateKey: user.role == RoleEnum.USER ? configService.ACCESS_SECRET_KEY_USER! : configService.ACCESS_SECRET_KEY_ADMIN!,
+            options: {
+                expiresIn: "2h",
+                jwtid: uuidv4()
+            }
+        });
+
+        return success_response({ res, message: "token refreshed successfully", data: { accessToken } });
+    }
+
+    logout = async (req: Request, res: Response, next: NextFunction) => {
+        const userId = req.user!._id;
+        const decoded = req.decoded;
+        const nowSeconds = Math.floor(Date.now() / 1000);
+
+        // 1) Revoke the current accessToken for its remaining lifetime
+        if (decoded?.jti) {
+            const accessTtl = decoded.exp ? Math.max(1, decoded.exp - nowSeconds) : 60 * 60 * 2;
+            await this._redisService.set({
+                key: this._redisService.revokedToken_key({ userId, jti: decoded.jti }),
+                value: 1,
+                ttl: accessTtl,
+            });
+        }
+
+        // 2) Optionally revoke refreshToken if the client sent it in req.body
+        const rawRefreshToken = req.body?.refreshToken ? String(req.body.refreshToken).trim() : "";
+        if (rawRefreshToken) {
+            const token = rawRefreshToken.includes(" ") ? rawRefreshToken.split(" ").pop()! : rawRefreshToken;
+            const refreshSecret = req.user!.role == RoleEnum.USER
+                ? configService.REFRESH_SECRET_KEY_USER!
+                : configService.REFRESH_SECRET_KEY_ADMIN!;
+
+            const decodedRefresh = this._authenticationService.verifyToken({
+                token,
+                secretOrPublicKey: refreshSecret,
+            });
+
+            if (decodedRefresh.id.toString() !== userId.toString()) {
+                throw new AppError("refresh token does not belong to the authenticated user", 403);
+            }
+
+            if (decodedRefresh.jti) {
+                const refreshTtl = decodedRefresh.exp ? Math.max(1, decodedRefresh.exp - nowSeconds) : 60 * 60 * 24 * 30;
+                await this._redisService.set({
+                    key: this._redisService.revokedToken_key({ userId, jti: decodedRefresh.jti }),
+                    value: 1,
+                    ttl: refreshTtl,
+                });
+            }
+        }
+
+        return success_response({ res, message: "logged out successfully" });
     }
 
     confirmEmail = async (req: Request, res: Response) => {
-        const { email, code } = req.body;
+        const normalizedEmail = this.normalizeEmail(req.body.email);
+        const { code } = req.body;
 
-        const otpValue = await this._redisService.get(this._redisService.otp_key({ email }));
+        const otpValue = await this._redisService.get(this._redisService.otp_key({ email: normalizedEmail }));
 
         if (!otpValue) {
-            throw new Error("otp expired");
+            throw new AppError("otp expired", 400);
         }
 
         if (!Compare({ plainText: code, cipherText: otpValue })) {
-            throw new Error(" invalid otp ");
+            const triesKey = this._redisService.confirm_tries_otp({ email: normalizedEmail });
+            const tries = Number(await this._redisService.incr(triesKey)) || 1;
+            if (tries === 1) {
+                await this._redisService.expire({ key: triesKey, ttl: 60 * 5 });
+            }
+
+            if (tries >= MAX_CONFIRM_OTP_TRIES) {
+                await this._redisService.del(this._redisService.otp_key({ email: normalizedEmail }));
+                await this._redisService.del(triesKey);
+                await this._redisService.set({
+                    key: this._redisService.blocked_otp({ email: normalizedEmail }),
+                    value: 1,
+                    ttl: 60,
+                });
+                throw new AppError("too many invalid otp attempts, please request a new code after 60 seconds", 429);
+            }
+
+            throw new AppError("invalid otp", 400);
         }
 
         const user = await this._userModel.findOneAndUpdate({
             filter: {
-                email,
+                email: normalizedEmail,
                 confirmed: { $ne: true },
             },
             updateData: { confirmed: true },
         });
 
         if (!user) {
-            throw new Error(" user not exist ");
+            throw new AppError("user not exist or already confirmed", 404);
         }
 
-        await this._redisService.del(this._redisService.otp_key({ email }));
-        success_response({ res, message: "email confirmed successfully" });
+        await this._redisService.del(this._redisService.otp_key({ email: normalizedEmail }));
+        await this._redisService.del(this._redisService.confirm_tries_otp({ email: normalizedEmail }));
+        return success_response({ res, message: "email confirmed successfully" });
     };
 
     resendEmail = async (req: Request, res: Response) => {
-        const { email } = req.body;
+        const normalizedEmail = this.normalizeEmail(req.body.email);
 
         const user = await this._userModel.findOne({
             filter: {
-                email,
+                email: normalizedEmail,
                 confirmed: { $ne: true },
                 provider: ProviderEnum.LOCAL,
             },
         });
 
         if (!user) {
-            throw new Error(" user not exist or already confirmed ");
+            throw new AppError("user not exist or already confirmed", 404);
         }
 
-        await this.sendEmailOTP({ email, subject: EventEnum.confirmEmail })
+        await this.sendEmailOTP({ email: normalizedEmail, subject: EventEnum.confirmEmail });
 
-        success_response({ res, message: "otp sent successfully" });
+        return success_response({ res, message: "otp sent successfully" });
     };
 
     signUpWithGmail = async (req: Request, res: Response) => {
-        const { idToken } = req.body;
+        if (!configService.GOOGLE_CLIENT_ID) {
+            throw new AppError("Google OAuth is not configured (GOOGLE_CLIENT_ID)", 503);
+        }
 
-        console.log("Body received:", req.body);
+        const { idToken } = req.body;
+        if (!idToken) {
+            throw new AppError("idToken is required", 400);
+        }
+
         const client = new OAuth2Client();
         const ticket = await client.verifyIdToken({
             idToken,
-            audience:
-                "746397644004-0lrjg9attdmq6bfpeo5nmcpfjij20s0m.apps.googleusercontent.com",
+            audience: configService.GOOGLE_CLIENT_ID,
         });
-        const payload = ticket.getPayload();
-        const { email, name, picture, email_verified } = payload as TokenPayload;
+        const payload = ticket.getPayload() as TokenPayload | undefined;
+        if (!payload?.email || !payload.email_verified) {
+            throw new AppError("Google account email is not verified", 400);
+        }
 
-        let user = await this._userModel.findOne({ filter: { email } });
+        const normalizedEmail = this.normalizeEmail(payload.email);
+        const { name, email_verified } = payload;
+
+        let user = await this._userModel.findOne({ filter: { email: normalizedEmail } });
 
         if (!user) {
             user = await this._userModel.create({
-                email: email!,
-                userName: name!,
-                confirmed: email_verified!,
-                provider: ProviderEnum.GOOGLE!,
+                email: normalizedEmail,
+                userName: name || normalizedEmail.split("@")[0],
+                age: 18,
+                confirmed: email_verified,
+                provider: ProviderEnum.GOOGLE,
             });
         }
 
         if (user && user.provider == ProviderEnum.LOCAL) {
-            throw new Error("please logIn using the system form");
+            throw new AppError("please logIn using the system form", 400);
         }
 
-        const access_token = this._authenticationService.generateToken(
-            {
-                payload: {
-                    id: user._id,
-                    email: user.email,
-                },
-                secretOrPrivateKey: configService.ACCESS_SECRET_KEY_USER!,
-
-                options: {
-                    expiresIn: "1day",
-                },
+        const access_token = this._authenticationService.generateToken({
+            payload: {
+                id: user._id,
+                email: user.email,
             },
-        );
-        success_response({
+            secretOrPrivateKey: configService.ACCESS_SECRET_KEY_USER!,
+            options: {
+                expiresIn: "1d",
+                jwtid: uuidv4(),
+            },
+        });
+
+        return success_response({
             res,
             message: "logged in successfully",
             data: { access_token },
@@ -249,86 +387,86 @@ class AuthService {
 
 
     // ================ graphql ================
-    updateUserProfile = async(user:any, updatedData:updateUserSchema_graphQlDTO)=>{
-        const { firstName, lastName, email, age, phone, gender } = updatedData 
+    updateUserProfile = async (user: any, updatedData: updateUserSchema_graphQlDTO) => {
+        const { firstName, lastName, email, age, phone, gender } = updatedData;
         const updatedUser = await this._userModel.findByIdAndUpdate({
-            id:user._id,
-            updateData:{
-                firstName:firstName?firstName:user.firstName, 
-                lastName:lastName?lastName:user.lastName, 
-                email:email?email:user.email, 
-                age:age?age:user.age, 
-                phone:phone?encrypt(phone as string):user.phone, 
-                gender:gender?gender:user.gender, 
+            id: user._id,
+            updateData: {
+                firstName: firstName ? firstName : user.firstName,
+                lastName: lastName ? lastName : user.lastName,
+                email: email ? this.normalizeEmail(email) : user.email,
+                age: age ? age : user.age,
+                phone: phone ? encrypt(phone as string) : user.phone,
+                gender: gender ? gender : user.gender,
             }
-        })
-        console.log(updatedUser);
-        
-        return updatedUser
+        });
+
+        return updatedUser;
     }
-    
-    deleteUserProfile = async(_id:Types.ObjectId)=>{
-        const deletedUser = await this._userModel.findOneAndDelete({filter:{_id}})
-        
-        return deletedUser
+
+    deleteUserProfile = async (_id: Types.ObjectId) => {
+        const deletedUser = await this._userModel.findOneAndDelete({ filter: { _id } });
+        return deletedUser;
     }
 
     getUsers = async () => {
-        const users = await this._userModel.find({filter:{}})
-        if (users.length==0) {
-            throw new AppError("no users found");
+        const users = await this._userModel.find({ filter: {} });
+        if (users.length == 0) {
+            throw new AppError("no users found", 404);
         }
-        return users
+        return users;
     }
 
-    getUserById = async (_id:Types.ObjectId) => {
-        const user = await this._userModel.findOne({filter:{_id}})
+    getUserById = async (_id: Types.ObjectId) => {
+        const user = await this._userModel.findOne({ filter: { _id } });
         if (!user) {
-            throw new AppError("user not exist");
+            throw new AppError("user not exist", 404);
         }
-        return user
+        return user;
     }
 
-    signUp_graphQl = async (args:signUpSchema_graphQlDTO) => {
-        const { userName, email, password, age, phone, gender } = args 
+    signUp_graphQl = async (args: signUpSchema_graphQlDTO) => {
+        assertEmailConfigured();
+        const { userName, email, password, age, phone, gender } = args;
+        const normalizedEmail = this.normalizeEmail(email);
 
-        if (await this._userModel.checkUser(email)) {
-            throw new AppError("email already exist", 400)
+        if (await this._userModel.checkUser(normalizedEmail)) {
+            throw new AppError("email already exist", 409);
         }
+
+        const user = await this._userModel.create({
+            userName,
+            email: normalizedEmail,
+            password: Hash({ plainText: password }),
+            age,
+            ...(phone ? { phone: encrypt(phone as string) } : {}),
+            gender
+        });
 
         const otp = await generateOTP();
+
+        await this._redisService.set({
+            key: this._redisService.otp_key({ email: normalizedEmail, subject: EventEnum.confirmEmail }),
+            value: Hash({ plainText: String(otp), saltRounds: 12 }),
+            ttl: 60 * 5, // 5m
+        });
+
+        await this._redisService.set({
+            key: this._redisService.max_tries_otp({ email: normalizedEmail }),
+            value: 1,
+            ttl: 60 * 5 * 3,
+        });
+
         eventEmitter.emit(EventEnum.confirmEmail, async () => {
             await sendEmail({
-                to: email,
+                to: normalizedEmail,
                 subject: "Welcome to ConnectHub - verify your account",
                 html: emailTemplate(otp)
-            })
-        })
-
-            await this._redisService.set({
-                key: this._redisService.otp_key({ email, subject: EventEnum.confirmEmail }),
-                value: Hash({ plainText: String(otp), saltRounds: 12 }),
-                ttl: 60 * 5, //5m
             });
+        });
 
-            await this._redisService.set({
-                key: this._redisService.max_tries_otp({ email }),
-                value: 1,
-                ttl: 60 * 5 * 3,
-            })
-
-            const user = await this._userModel.create({
-                userName,
-                email,
-                password: Hash({ plainText: password }),
-                age,
-                phone: encrypt(phone as string),
-                gender
-            });
-        
-        
-        return user
+        return user;
     }
 }
 
-export default new AuthService()
+export default new AuthService();

@@ -24,10 +24,13 @@ export const checkUser = async (authorization:string) => {
     const userDBService = new UserRepository();
 
     if (!authorization) {
-        throw new AppError("token is required from the headers");
+        throw new AppError("token is required from the headers", 401);
     }
 
     const [prefix, token] = authorization.split(" ");
+    if (!token) {
+        throw new AppError("invalid authorization format", 401);
+    }
 
     let ACCESS_SECRET_KEY = "";
     if (prefix == configService.PREFIX_USER) {
@@ -37,14 +40,14 @@ export const checkUser = async (authorization:string) => {
         ACCESS_SECRET_KEY = configService.ACCESS_SECRET_KEY_ADMIN!;
     }
     else {
-        throw new AppError("Invalid prefix");
+        throw new AppError("Invalid prefix", 401);
 
     }
 
     const decoded = authService.verifyToken({ token: token!, secretOrPublicKey: ACCESS_SECRET_KEY })
 
     if (!decoded || !decoded?.id) {
-        throw new AppError("invalid token");
+        throw new AppError("invalid token", 401);
     }
 
     const user = await userDBService.findById({
@@ -52,13 +55,17 @@ export const checkUser = async (authorization:string) => {
     })
 
     if (!user) {
-        throw new AppError("invalid token");
+        throw new AppError("invalid token", 401);
     }
 
-    const revokToken = await redisService.get(redisService.revokedToken_key({ userId: new Types.ObjectId(user.id), jti: parseInt(decoded.jti!, 10) }));
+    if (decoded.jti) {
+        const revokToken = await redisService.get(
+            redisService.revokedToken_key({ userId: new Types.ObjectId(user.id), jti: decoded.jti })
+        );
 
-    if (revokToken) {
-        throw new AppError("invalid revoked token");
+        if (revokToken) {
+            throw new AppError("invalid revoked token", 401);
+        }
     }
 
     return { user, decoded }

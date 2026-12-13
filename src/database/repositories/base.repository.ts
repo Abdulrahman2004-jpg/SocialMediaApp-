@@ -123,18 +123,18 @@ export abstract class BaseRepository<TDocument> {
                 sort?: any
             }
     ) {
-        page = +page! || 1
-        limit = +limit! || 1
+        page = Number(page) || 1
+        limit = Number(limit) || 10
 
         if (page < 1) page = 1
-        if (limit < 1) limit = 2
+        if (limit < 1) limit = 10
+        if (limit > 50) limit = 50
 
         const skip = (page - 1) * limit
 
         const [data, totalDoc] = await Promise.all([
-            await this.model.find({ ...(search ?? {}) }).limit(limit).skip(skip).sort(sort).populate(populate).exec(),
-
-            await this.model.countDocuments({ ...(search ?? {}) })
+            this.model.find({ ...(search ?? {}) }).limit(limit).skip(skip).sort(sort).populate(populate).exec(),
+            this.model.countDocuments({ ...(search ?? {}) })
         ])
 
         const totalPages = Math.ceil(totalDoc / limit)

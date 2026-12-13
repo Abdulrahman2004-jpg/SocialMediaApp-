@@ -19,20 +19,40 @@ class ReactService {
     private readonly _notificationService = notificationService;
     private readonly _redisService = redisService;
 
+    private getReactionSummary = async (refId: Types.ObjectId, onModel: OnModelEnum) => {
+        const reactions = await this._reactModel.find({
+            filter: { refId, onModel }
+        });
+
+        const countsByType: Record<string, number> = {};
+        for (const r of reactions) {
+            countsByType[r.reactType] = (countsByType[r.reactType] || 0) + 1;
+        }
+
+        return {
+            totalCount: reactions.length,
+            countsByType,
+        };
+    };
 
     createReact = async (req: Request, res: Response, next: NextFunction) => {
-        const { refId, onModel, reactType } = req.body as createReactDTO
+        const { refId, onModel, reactType } = req.body as createReactDTO;
+        const refObjectId = new Types.ObjectId(refId);
 
-        const reactExist = await this._reactModel.findOne({ filter: { createdBy: req.user?._id, refId, onModel } })
+        const reactExist = await this._reactModel.findOne({
+            filter: { createdBy: req.user?._id, refId: refObjectId, onModel }
+        });
+
         if (reactExist) {
             if (reactType == reactExist.reactType) {
-                await reactExist.deleteOne()
-                return success_response({ res, message: "react deleted" })
-            }
-            else {
+                await reactExist.deleteOne();
+                const summary = await this.getReactionSummary(refObjectId, onModel);
+                return success_response({ res, message: "react deleted", data: summary });
+            } else {
                 reactExist.reactType = reactType;
-                await reactExist.save()
-                return success_response({ res, data: { reactType } })
+                await reactExist.save();
+                const summary = await this.getReactionSummary(refObjectId, onModel);
+                return success_response({ res, message: "react updated", data: { reactType, ...summary } });
             }
         }
 
@@ -41,7 +61,7 @@ class ReactService {
 
         if (onModel === OnModelEnum.Comment) {
             comment = await this._commentModel.findOne({
-                filter: { _id: new Types.ObjectId(refId) },
+                filter: { _id: refObjectId },
                 options: {
                     populate: {
                         path: "refId",
@@ -53,45 +73,94 @@ class ReactService {
             });
 
             if (!comment?.refId) {
-                throw new AppError("comment not exist or you not authorized to react");
+                throw new AppError("comment not exist or you not authorized to react", 404);
             }
-        }
-        else if (onModel === OnModelEnum.Post) {
+        } else if (onModel === OnModelEnum.Post) {
             post = await this._postModel.findOne({
                 filter: {
-                    _id: refId.toString(),
+                    _id: refObjectId,
                     $or: await postAvailability(req)
                 }
-            })
+            });
             if (!post) {
-                throw new AppError("post not exist or you not authorized to react")
+                throw new AppError("post not exist or you not authorized to react", 404);
             }
         }
 
         const react = await this._reactModel.create({
             createdBy: req.user?._id!,
-            refId: new Types.ObjectId(refId),
+            refId: refObjectId,
             onModel,
             reactType
-        })
+        });
 
         const userId = post?.createdBy ?? comment?.createdBy;
-        if (!userId) {
-            throw new AppError("notification recipient not found");
+        if (userId && userId.toString() !== req.user!._id.toString()) {
+            await this._notificationService.sendNotifications({
+                userId,
+                tokens: await this._redisService.getFCMs(userId),
+                data: {
+                    title: "New Reaction",
+                    body: `${req.user!.firstName} reacted to your ${onModel.toLowerCase()}`
+                }
+            });
         }
 
-        await this._notificationService.sendNotifications({
-            userId,
-            tokens: await this._redisService.getFCMs(userId),
-            data: {
-                title: "React",
-                body: `${req.user!._id} reacted to your post`
-            }
-        })
-
-        success_response({ res, data: react })
+        const summary = await this.getReactionSummary(refObjectId, onModel);
+        return success_response({ res, status: 201, message: "react created", data: { react, ...summary } });
     }
 
+    getReactions = async (req: Request, res: Response, next: NextFunction) => {
+        const onModel = String(req.params.onModel) as OnModelEnum;
+        const refObjectId = new Types.ObjectId(String(req.params.refId));
+
+        if (onModel === OnModelEnum.Post) {
+            const post = await this._postModel.findOne({
+                filter: {
+                    _id: refObjectId,
+                    $or: await postAvailability(req),
+                }
+            });
+            if (!post) {
+                throw new AppError("post not found or not accessible", 404);
+            }
+        } else if (onModel === OnModelEnum.Comment) {
+            const comment = await this._commentModel.findOne({
+                filter: { _id: refObjectId },
+                options: {
+                    populate: {
+                        path: "refId",
+                        match: { $or: await postAvailability(req) }
+                    }
+                }
+            });
+            if (!comment?.refId) {
+                throw new AppError("comment not found or not accessible", 404);
+            }
+        }
+
+        const reactions = await this._reactModel.find({
+            filter: { refId: refObjectId, onModel },
+            options: {
+                populate: [{ path: "createdBy", select: "firstName lastName email profilePic" }],
+                sort: { createdAt: -1 }
+            }
+        });
+
+        const countsByType: Record<string, number> = {};
+        for (const r of reactions) {
+            countsByType[r.reactType] = (countsByType[r.reactType] || 0) + 1;
+        }
+
+        return success_response({
+            res,
+            data: {
+                totalCount: reactions.length,
+                countsByType,
+                reactions,
+            }
+        });
+    }
 }
 
-export default new ReactService()
+export default new ReactService();

@@ -10,16 +10,22 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { throws } from 'node:assert';
 
 export class S3Service {
-    private client: S3Client
+    private _client?: S3Client
 
-    constructor() {
-        this.client = new S3Client({
+    // The client is created on first use, so the app can start without AWS configured
+    // and only the features that really need S3 answer with a clear error.
+    private get client(): S3Client {
+        if (!configService.S3_CONFIGURED) {
+            throw new AppError("AWS S3 is not configured (AWS_REGION / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_S3_BUCKET_NAME): file upload and download are unavailable", 503);
+        }
+        this._client ??= new S3Client({
             region: configService.AWS_REGION!,
             credentials: {
                 accessKeyId: configService.AWS_ACCESS_KEY_ID!,
                 secretAccessKey: configService.AWS_SECRET_ACCESS_KEY!
             }
         })
+        return this._client
     }
 
 

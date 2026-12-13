@@ -12,7 +12,7 @@ import reactionRouter from "./modules/reactions/react.controller";
 import storyRouter from "./modules/stories/story.controller";
 import userRouter from "./modules/users/user.controller";
 import { gql_schema } from "./modules/graphql/graphql.schema";
-import { global_error_handler } from "./shared/utils/global.error.handler";
+import { AppError, global_error_handler } from "./shared/utils/global.error.handler";
 import { WHITE_LIST } from "./config/config.service";
 
 export const app = express();
@@ -25,7 +25,7 @@ app.use(cors({
             callback(null, true);
             return;
         }
-        callback(new Error("Origin is not allowed by CORS"));
+        callback(new AppError("Origin is not allowed by CORS", 403));
     },
     credentials: true,
 }));
@@ -50,7 +50,10 @@ app.use("/api/v1/posts", postRouter);
 app.use("/api/v1/reactions", reactionRouter);
 app.use("/api/v1/stories", storyRouter);
 app.use("/api/v1/users", userRouter);
-app.all("/api/v1/graphql", createHandler({ schema: gql_schema }));
+app.all("/api/v1/graphql", createHandler({
+    schema: gql_schema,
+    context: (req) => ({ req: req.raw }),
+}));
 
 app.use((_req, res) => {
     res.status(404).json({ message: "Route not found", status: 404 });

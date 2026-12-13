@@ -1,8 +1,18 @@
+import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import * as configService from "../../../config/config.service";
 import Mail from "nodemailer/lib/mailer";
+import { AppError } from "../global.error.handler";
+
+// Call this BEFORE doing any work that ends in an email, so the client gets a clear error right away.
+export const assertEmailConfigured = () => {
+    if (!configService.EMAIL_CONFIGURED) {
+        throw new AppError("Email service is not configured (APPE_MAIL / SENDING_EMAIL_PASSWORD): sign-up and OTP emails are unavailable", 503);
+    }
+};
 
 export const sendEmail = async (mailOptions: Mail.Options ) => {
+    assertEmailConfigured();
     // Create a transporter using Ethereal test credentials.
     // For production, replace with your actual SMTP server details.
     const transporter = nodemailer.createTransport({
@@ -30,5 +40,5 @@ export const sendEmail = async (mailOptions: Mail.Options ) => {
 };
 
 export const generateOTP = async () => {
-    return Math.floor(Math.random() * 900000 + 100000);
+    return crypto.randomInt(100000, 1000000);
 };
