@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users/getProfile"
+method: GET
+headers:
+  Authorization: Bearer {{accessToken}}
+order: 1000

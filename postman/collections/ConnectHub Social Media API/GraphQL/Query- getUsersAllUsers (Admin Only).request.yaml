@@ -1,0 +1,14 @@
+$kind: http-request
+name: "Query: getUsersAllUsers (Admin Only)"
+url: "{{baseUrl}}/api/v1/graphql"
+method: POST
+headers:
+  Authorization: Admin {{accessToken}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "query": "{ getUsersAllUsers { _id firstName lastName email } }"
+    }
+order: 2000

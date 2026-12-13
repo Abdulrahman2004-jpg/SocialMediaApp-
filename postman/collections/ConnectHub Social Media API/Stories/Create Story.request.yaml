@@ -1,0 +1,21 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/stories"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "content": "Working on ConnectHub API!"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      const res = pm.response.json();
+      if (res?.data?._id) {
+        pm.collectionVariables.set('storyId', res.data._id);
+      }
+    language: text/javascript
+order: 1000

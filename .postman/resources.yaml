@@ -1,0 +1,14 @@
+# Use this workspace to collaborate
+workspace:
+  id: afc4c9ba-cd65-49cf-804a-8fffc5b9d0a2
+
+localResources:
+  collections:
+    - ../ConnectHub Social Media API
+
+# Each entry here maps a local resource to one or more corresponding objects in Postman Cloud
+
+cloudResources:
+  collections:
+    ../postman/collections/ConnectHub Social Media API: a187d0f9-ce03-4ef4-a254-59986a00c8ef
+    ../ConnectHub Social Media API: c7b8e1f4-8c2d-4a9b-9b10-connecthub001

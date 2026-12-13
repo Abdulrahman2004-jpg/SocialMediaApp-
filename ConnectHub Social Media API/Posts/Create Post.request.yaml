@@ -1,0 +1,23 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/posts/createPost"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "content": "Hello ConnectHub! Building a production-ready Node.js & TypeScript API.",
+      "availability": "public",
+      "allowComments": "allow"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      const res = pm.response.json();
+      if (res?.data?._id) {
+        pm.collectionVariables.set('postId', res.data._id);
+      }
+    language: text/javascript
+order: 1000

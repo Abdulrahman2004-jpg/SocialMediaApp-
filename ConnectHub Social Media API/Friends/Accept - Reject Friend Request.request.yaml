@@ -1,0 +1,14 @@
+$kind: http-request
+name: Accept / Reject Friend Request
+url: "{{baseUrl}}/api/v1/friends/processFriendRequest/{{requestId}}"
+method: POST
+headers:
+  Authorization: Bearer {{accessToken}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "status": "accepted"
+    }
+order: 4000
