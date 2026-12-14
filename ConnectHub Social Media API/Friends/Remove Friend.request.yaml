@@ -1,6 +1,0 @@
-$kind: http-request
-url: "{{baseUrl}}/api/v1/friends/removeFriend/{{friendId}}"
-method: DELETE
-headers:
-  Authorization: Bearer {{accessToken}}
-order: 6000

@@ -4,6 +4,8 @@ dist
 .env.*
 !.env.example
 tempCodeRunnerFile.*
+.postman/
+ConnectHub Social Media API/
 
 # Firebase service-account credentials
 src/config/*firebase-adminsdk*.json

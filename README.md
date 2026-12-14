@@ -1,5 +1,12 @@
 # ConnectHub Backend API
 
+![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=flat&logo=nodedotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat&logo=typescript&logoColor=white)
+![Express](https://img.shields.io/badge/Express-5.x-000000?style=flat&logo=express&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-Mongoose%209-47A248?style=flat&logo=mongodb&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache%20%26%20Sessions-DC382D?style=flat&logo=redis&logoColor=white)
+![Socket.IO](https://img.shields.io/badge/Socket.IO-Real--Time-010101?style=flat&logo=socketdotio&logoColor=white)
+
 A RESTful, GraphQL, and real-time social media backend built with **Node.js**, **Express 5**, **TypeScript**, **MongoDB (Mongoose)**, **Redis**, **Socket.IO**, and **AWS S3**.
 
 ---
@@ -26,6 +33,14 @@ A RESTful, GraphQL, and real-time social media backend built with **Node.js**, *
 - **Real-Time Chat:** 1-on-1 chat history, group chat creation and history, Socket.IO authenticated real-time messaging (`sendMessage`, `join_room`, `sendGroupMessage`).
 - **Stories:** Create 24-hour expiring stories, fetch active friends' stories and own stories, track story views, delete stories, automatic hourly cleanup via `node-cron`.
 - **GraphQL:** User queries (`getProfile`, admin-only `getUsersAllUsers`) and mutations (`createUser`, `updateUser`, `deleteUser`).
+
+---
+
+## Architecture & Design Highlights
+
+- **Schema Separation (Preventing Document Bloat):** Instead of embedding unbounded arrays of friends or reactions directly inside `User` or `Post` documents, ConnectHub isolates them into dedicated collections (`Friendship`, `FriendRequest`, and `React`) backed by compound unique indexes (`{ userA, userB }`, `{ from, to }`, `{ createdBy, refId, onModel }`). This prevents hitting MongoDB's 16 MB document limit, avoids race-condition duplicates, and keeps feed/profile queries fast.
+- **Multi-Tab Socket.IO Tracking via Redis:** Active WebSocket connections are stored per user in Redis Sets (`user:socketIo:<userId>`), allowing a single user connected across multiple browser tabs or devices to receive `successMessage` and `newMessage` events simultaneously, with automatic socket removal on `disconnect`.
+- **Stateless JWT + Redis Token Revocation:** Access and refresh tokens carry unique UUID `jti` claims. On logout, revoked `jti` keys are stored in Redis with a TTL matching the token's remaining lifetime, immediately blocking reuse (`401`) without keeping a permanent blacklist.
 
 ---
 
@@ -228,7 +243,8 @@ Base URL: `http://localhost:4000`
 
 ## Postman Collection
 
-Import **[ConnectHub.postman_collection.json](./ConnectHub.postman_collection.json)** directly into Postman:
-1. Open Postman → **Import** → select `ConnectHub.postman_collection.json`.
+The API collection is stored inside **[postman/collections/ConnectHub Social Media API/](./postman/collections/ConnectHub%20Social%20Media%20API/)** (YAML workspace format with 10 folders covering Health, Auth, Users, Posts, Comments, Reactions, Friends, Chat, Stories, and GraphQL):
+
+1. Open the repository in **VS Code with the Postman extension** (or import the `postman/collections/ConnectHub Social Media API/` folder in Postman).
 2. Verify the collection variable `baseUrl` is set to `http://localhost:4000`.
 3. Run **Auth → Sign In** — its test script automatically saves `accessToken` and `refreshToken` to the collection variables so all protected requests work immediately.
